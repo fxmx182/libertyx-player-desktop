@@ -1,18 +1,25 @@
 name: libertyx-player
 title: LibertyX Player
-summary: Your videos and your home server, with frame-accurate seeking
+summary: Video player for MKV, MP4 and more, from Jellyfin, Emby, SMB and Nextcloud
 description: |
-  The LibertyX Player from Android and iPhone, on the desktop.
+  A fast video player and media player for your movies and TV shows — on your computer,
+  on USB drives, on network folders (SMB/Samba, NAS) and on your media server (Jellyfin,
+  Emby, WebDAV/Nextcloud). The LibertyX Player from Android and iPhone, on the desktop.
 
   - A library of your video folders, with covers and "continue watching"
   - Frame-accurate seeking: drag the video to scrub through it
-  - Subtitles and audio tracks, with downloaded subtitles side by side
+  - Subtitles (SRT, ASS, PGS) and audio tracks, with the subtitle files next to the video
   - Network folders (SMB) played straight from your PC or NAS, without copying
-  - Jellyfin and Emby servers, with series, seasons and "next up"
+  - Jellyfin, Emby and WebDAV (Nextcloud) servers, with series, seasons and "next up"
+  - Plays practically any format (MKV, MP4, AVI, WebM, MOV, HEVC, AV1) with the mpv engine
+  - No ads, no account, no tracking
 
-  O LibertyX Player do Android e do iPhone, no desktop: biblioteca das pastas de vídeo com
-  capas e "continuar assistindo", rolagem quadro a quadro arrastando o vídeo, legendas e
-  faixas de áudio, pastas da rede (SMB) e servidores Jellyfin e Emby.
+  Reprodutor de vídeo (player de vídeo) para filmes e séries: biblioteca das pastas com capas
+  e "continuar assistindo", rolagem quadro a quadro, legendas e faixas de áudio, pastas da rede
+  (SMB) e servidores Jellyfin, Emby e WebDAV (Nextcloud). Toca MKV, MP4 e quase tudo.
+
+  Reproductor de video para películas y series: biblioteca con portadas y "seguir viendo",
+  subtítulos y pistas de audio, carpetas de red (SMB) y servidores Jellyfin, Emby y WebDAV.
 
   To reach videos on USB drives and other disks, allow it once:
   snap connect libertyx-player:removable-media
