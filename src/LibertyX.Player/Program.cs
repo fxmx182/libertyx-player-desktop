@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Media;
 using LibertyX.Player.Core;
 
 namespace LibertyX.Player;
@@ -36,6 +37,22 @@ internal static class Program
         Diario.Encerrar();
     }
 
+    /// <summary>
+    /// O japonês (e nomes de canal em chinês ou coreano) cai numa fonte sem serifa do sistema, e não
+    /// na primeira que aparecer — no Linux era uma Mincho. Só as que existem nesta máquina: a lista
+    /// dentro do recurso de fonte do App.axaml deixava o vídeo preto.
+    /// </summary>
+    private static FontFallback[] FontesDeReserva()
+    {
+        string[] preferidas = ["Yu Gothic UI", "Meiryo UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP", "IPAexGothic", "IPAGothic", "Droid Sans Fallback"];
+        try
+        {
+            var instaladas = new HashSet<string>(SkiaSharp.SKFontManager.Default.GetFontFamilies(), StringComparer.OrdinalIgnoreCase);
+            return preferidas.Where(instaladas.Contains).Select(f => new FontFallback { FontFamily = new FontFamily(f) }).ToArray();
+        }
+        catch { return []; }
+    }
+
     public static AppBuilder BuildAvaloniaApp()
     {
         var b = AppBuilder.Configure<App>()
@@ -53,7 +70,8 @@ internal static class Program
                 RenderingMode = Environment.GetEnvironmentVariable("LIBERTYX_GL") == "wgl"
                     ? [Win32RenderingMode.Wgl, Win32RenderingMode.AngleEgl, Win32RenderingMode.Software]
                     : [Win32RenderingMode.AngleEgl, Win32RenderingMode.Wgl, Win32RenderingMode.Software],
-            });
+            })
+            .With(new FontManagerOptions { FontFallbacks = FontesDeReserva() });
         // LIBERTYX_LOG=1: o diário do Avalonia no terminal (escolha de OpenGL, janelas)
         return Environment.GetEnvironmentVariable("LIBERTYX_LOG") == "1"
             ? b.LogToTextWriter(Console.Out, Avalonia.Logging.LogEventLevel.Debug)

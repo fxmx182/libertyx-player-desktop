@@ -57,6 +57,7 @@ public sealed class AjustesView : ScrollViewer
         _corpo.Children.Add(Secao("LibertyX", Grupo(
             LinhaDeMenu(Icones.Gesto, S("Ver o guia dos gestos e ferramentas"), null, null, false, MostrarGuia),
             LinhaDeMenu(Icones.Documento, S("Licenças de código aberto"), null, null, false, MostrarLicencas),
+            LinhaDeMenu(Icones.Velocidade, S("Teste de velocidade"), S("A banda até cada servidor"), null, false, VelocidadeView.Mostrar),
             LinhaDeMenu(Icones.Inseto, S("Registro de erros"), S("Para copiar e mandar ao suporte"), null, false, MostrarRegistro))));
         _corpo.Children.Add(Secao(S("Fale com a gente"), FaleConosco()));
         _corpo.Children.Add(Rodape());
@@ -91,8 +92,7 @@ public sealed class AjustesView : ScrollViewer
         };
         foreach (var s in Servidores.Lista) opcoes.Add(("smb:" + s.Id, s.Nome, MainWindow.Logo("smb", 20)));
         foreach (var c in Contas.Lista)
-            opcoes.Add(("conta:" + c.Id, c.Nome, c.Tipo == TipoDeConta.Jellyfin ? MainWindow.Logo("jellyfin", 20)
-                : Ui.Icone(c.Tipo == TipoDeConta.WebDav ? Icones.Nuvem : Icones.Servidor, 20, Ui.Pincel("Ouro"))));
+            opcoes.Add(("conta:" + c.Id, c.Nome, MainWindow.IconeDaConta(c, 20, Ui.Pincel("Ouro"))));
         var linhas = new List<Control>();
         foreach (var (aba, nome, icone) in opcoes)
         {

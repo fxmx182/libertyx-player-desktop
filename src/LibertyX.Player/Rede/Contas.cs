@@ -7,7 +7,7 @@ using LibertyX.Player.Core;
 
 namespace LibertyX.Player.Rede;
 
-public enum TipoDeConta { WebDav, Jellyfin, Emby }
+public enum TipoDeConta { WebDav, Jellyfin, Emby, Iptv }
 
 /// <summary>
 /// Uma conta de servidor que fala HTTP: WebDAV (o Nextcloud entre eles), Jellyfin ou Emby — o mesmo
@@ -27,10 +27,18 @@ public sealed class Conta
     public string Segredo { get; set; } = "";
     /// <summary>Jellyfin/Emby: o id do usuário no servidor, que vem do login.</summary>
     public string? IdNoServidor { get; set; }
+    /// <summary>IPTV (Xtream): os outros endereços do provedor, tentados na ordem quando o principal não responde.</summary>
+    public List<string> Reservas { get; set; } = [];
+    /// <summary>IPTV: o guia de programação (XMLTV) escolhido; null usa o do provedor.</summary>
+    public string? Guia { get; set; }
+    /// <summary>IPTV (Xtream): formato dos canais ao vivo, "ts" (padrão, null) ou "m3u8".</summary>
+    public string? Formato { get; set; }
+    /// <summary>IPTV: o User-Agent que o provedor pede; null usa o padrão.</summary>
+    public string? Agente { get; set; }
 
     /// <summary>Jellyfin e Emby são o mesmo servidor por dentro (o Jellyfin nasceu de uma cópia do Emby).</summary>
-    [JsonIgnore] public bool EhServidorDeMidia => Tipo != TipoDeConta.WebDav;
-    [JsonIgnore] public string NomeDoTipo => Tipo switch { TipoDeConta.WebDav => "WebDAV", TipoDeConta.Jellyfin => "Jellyfin", _ => "Emby" };
+    [JsonIgnore] public bool EhServidorDeMidia => Tipo is TipoDeConta.Jellyfin or TipoDeConta.Emby;
+    [JsonIgnore] public string NomeDoTipo => Tipo switch { TipoDeConta.WebDav => "WebDAV", TipoDeConta.Jellyfin => "Jellyfin", TipoDeConta.Iptv => "IPTV", _ => "Emby" };
     [JsonIgnore] public string EnderecoCurto => Endereco.Replace("https://", "").Replace("http://", "").Trim('/');
 }
 
@@ -66,7 +74,12 @@ public static class Contas
         Gravar();
     }
 
-    public static void Remover(Conta c) { Lista.RemoveAll(x => x.Id == c.Id); Gravar(); }
+    public static void Remover(Conta c)
+    {
+        if (c.Tipo == TipoDeConta.Iptv) Iptv.Esquecer(c);
+        Lista.RemoveAll(x => x.Id == c.Id);
+        Gravar();
+    }
 
     private static void Gravar()
     {
@@ -120,6 +133,8 @@ public static class Contas
     /// </summary>
     public static (string url, string? cabecalho) ParaMpv(string endereco)
     {
+        // IPTV: o endereço do canal leva usuário e senha, e só é montado aqui
+        if (endereco.StartsWith("lxiptv://")) return Iptv.ParaMpv(endereco) ?? (endereco, null);
         if (Partes(endereco) is not { } p) return (endereco, null);
         if (p.conta.Tipo == TipoDeConta.WebDav)
         {

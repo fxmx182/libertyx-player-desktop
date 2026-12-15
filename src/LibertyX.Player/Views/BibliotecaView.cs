@@ -70,6 +70,7 @@ public sealed class BibliotecaView : DockPanel
         Opcao(S("WebDAV / Nextcloud"), () => adicionarServidor(TipoDeConta.WebDav));
         Opcao("Jellyfin", () => adicionarServidor(TipoDeConta.Jellyfin));
         Opcao("Emby", () => adicionarServidor(TipoDeConta.Emby));
+        Opcao(S("IPTV (Xtream Codes ou lista M3U)"), () => adicionarServidor(TipoDeConta.Iptv));
         mais.Flyout = menuMais;
 
         _titulo = Ui.Linha(S("Início"), 26, FontWeight.ExtraBold);

@@ -34,6 +34,18 @@ public sealed class BarraDeTempo : Control
         set { if (Math.Abs(value - _cache) > 1e-3) { _cache = Math.Clamp(value, 0, 1); InvalidateVisual(); } }
     }
 
+    private IReadOnlyList<double> _marcas = [];
+
+    /// <summary>
+    /// Onde começa cada capítulo, de 0 a 1: risquinhos finos no trilho, como no app do Jellyfin. Mais
+    /// altos que o trilho, para aparecer também sobre a parte já tocada; a bolinha passa por cima.
+    /// </summary>
+    public IReadOnlyList<double> Marcas
+    {
+        get => _marcas;
+        set { _marcas = value; InvalidateVisual(); }
+    }
+
     public BarraDeTempo()
     {
         Height = 26;
@@ -93,6 +105,18 @@ public sealed class BarraDeTempo : Control
         ctx.DrawRectangle(ouro, null, new Rect(8, y - h / 2, w * _fracao, h), h / 2, h / 2);
         if (_sobre is { } s && !_arrastando)
             ctx.DrawRectangle(new SolidColorBrush(Color.Parse("#AAFFFFFF")), null, new Rect(8 + w * s - 1, y - h / 2 - 2, 2, h + 4));
+        if (_marcas.Count > 0)
+        {
+            var sombra = new SolidColorBrush(Color.Parse("#73000000"));
+            var risco = new SolidColorBrush(Color.Parse("#EBFFFFFF"));
+            double meia = h / 2 + 3.5;
+            foreach (var f in _marcas)
+            {
+                double x = 8 + w * f;
+                ctx.FillRectangle(sombra, new Rect(x - 1.75, y - meia, 3.5, meia * 2));
+                ctx.FillRectangle(risco, new Rect(x - 1, y - meia, 2, meia * 2));
+            }
+        }
         double r = grossa ? 8 : 6;
         ctx.DrawEllipse(ouro, null, new Point(8 + w * _fracao, y), r, r);
     }

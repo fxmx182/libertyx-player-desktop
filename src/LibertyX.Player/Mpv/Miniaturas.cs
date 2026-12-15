@@ -130,6 +130,8 @@ public static unsafe class Miniaturas
     private static Bitmap? Gerar(Midia m, string nome)
     {
         if (m.Origem == Origem.Servidor) return DoServidor(m, nome);
+        // filme de IPTV: abrir o vídeo pela rede só para a miniatura gastaria uma conexão do provedor
+        if (m.Origem == Origem.Iptv) return null;
         if (Quadro(m.Endereco, m.Origem != Origem.Arquivo) is not { } q) return null;
         if (q.Duracao > 0) { _duracoes[nome] = q.Duracao; _duracoesSujas = true; }
         fixed (byte* p = q.Pixels)

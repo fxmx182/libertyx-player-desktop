@@ -44,7 +44,7 @@ public static class Autoteste
         var pub = Atualizacao.Conferir().GetAwaiter().GetResult();
         Ok(pub != null ? $"versão publicada {pub.Versao} ({(pub.Arquivo.Length > 0 ? pub.Arquivo : "página")}), este build 1.0.{Atualizacao.BuildAtual}" : "versão publicada não lida (sem rede?)");
         if (Chave.Conferir("LXP1-000000-000000") is Chave.Resultado.Recusada) Ok("chave falsa recusada"); else Falha("chave falsa aceita");
-        foreach (var lang in new[] { "pt", "en", "es" })
+        foreach (var lang in new[] { "pt", "en", "es", "ja" })
         {
             Textos.Iniciar(lang);
             var t = Textos.S("Continuar assistindo");

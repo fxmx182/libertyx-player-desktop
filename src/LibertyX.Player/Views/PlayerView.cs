@@ -32,7 +32,7 @@ public sealed class PlayerView : Grid
     private readonly Border _cortina, _escuro, _hud, _topo, _baixo, _painel, _retomar, _carregando;
     private readonly TextBlock _hudTexto, _titulo, _tempo, _total, _carregandoTexto;
     private readonly BarraDeTempo _barra;
-    private readonly Button _play, _telaCheia, _mudo, _voltar;
+    private readonly Button _play, _telaCheia, _mudo, _voltar, _botaoVelocidade;
     private readonly Slider _volume;
     private readonly DispatcherTimer _esconder, _hudTimer, _salvarTimer;
     private IDisposable? _dormir;
@@ -54,11 +54,24 @@ public sealed class PlayerView : Grid
     private EscolhaDeFaixas.Pedido? _pedido;
     /// <summary>Abertura, créditos e recapitulação marcados no Jellyfin (ver <see cref="ServidorDeMidia.Segmentos"/>).</summary>
     private List<ServidorDeMidia.Segmento> _segmentos = [];
+    /// <summary>As marcações que o servidor mandou (plugin): quando existem, mandam no "Pular".</summary>
+    private List<ServidorDeMidia.Segmento> _segmentosDoServidor = [];
+    /// <summary>Os capítulos do vídeo: do mpv (o arquivo) ou, na versão convertida, do servidor.</summary>
+    private List<ServidorDeMidia.Capitulo> _capitulos = [];
+    /// <summary>Reaberturas por queda da leitura: no máximo duas seguidas por vídeo, em 2 minutos.</summary>
+    private (string endereco, long quando, int vezes)? _reaberturas;
+    /// <summary>Tentativas de abrir o canal de IPTV atual: (endereço, desde quando, quantas).</summary>
+    private (string endereco, long desde, int vezes)? _tentativasDoCanal;
+    /// <summary>O canal tem este prazo para começar antes de uma nova tentativa.</summary>
+    private IDisposable? _vigiaDoCanal;
+    private const int PrazoDoCanalMs = 12_000;
     private ServidorDeMidia.Segmento? _segmentoNaTela;
     private readonly Button _pular;
     private readonly Border _ajuste;
     /// <summary>O vídeo atual já passou por <see cref="Encerrar"/>; volta a false a cada vídeo.</summary>
     private bool _encerrado;
+    /// <summary>Quando o vídeo atual começou a tocar: o tempo no player conta para o pedido de nota (<see cref="Avaliacao"/>).</summary>
+    private DateTime _inicioDaSessao;
 
     /// <summary>"Forced", "Forçada", "Forzados", "Forcée": é como os arquivos marcam a legenda forçada.</summary>
     private static readonly Regex Forcada = new(@"(?i)(^|[^\p{L}])(forced|for[çcz]ad[oa]s?|forcée?s?)([^\p{L}]|$)");
@@ -195,8 +208,9 @@ public sealed class PlayerView : Grid
             Ui.BotaoIcone(Icones.Proximo, S("Próximo (N)"), () => Pular(1)),
             new Border { Width = 10 }, _mudo, _volume);
         esquerda.VerticalAlignment = VerticalAlignment.Center;
+        _botaoVelocidade = Ui.BotaoIcone(Icones.Velocidade, S("Velocidade"), MostrarVelocidade);
         var dir = Ui.Pilha(2, Orientation.Horizontal,
-            Ui.BotaoIcone(Icones.Velocidade, S("Velocidade"), MostrarVelocidade),
+            _botaoVelocidade,
             Ui.BotaoIcone(Icones.Janela, S("Mini janela"), () => { if (Exigir(Pro.Recurso.Janela)) AlternarMiniJanela?.Invoke(); }),
             _telaCheia);
         dir.VerticalAlignment = VerticalAlignment.Center;
@@ -336,7 +350,7 @@ public sealed class PlayerView : Grid
     public static Dictionary<string, string> Opcoes()
     {
         var p = Prefs.Atual;
-        string lang = Textos.Idioma switch { "pt" => "pt,por,pob,pt-BR", "es" => "es,spa,es-419", _ => "en,eng" };
+        string lang = Textos.Idioma switch { "pt" => "pt,por,pob,pt-BR", "es" => "es,spa,es-419", "ja" => "ja,jpn", _ => "en,eng" };
         return new()
         {
             ["config"] = "no", ["terminal"] = "no", ["osc"] = "no", ["input-default-bindings"] = "no", ["input-vo-keyboard"] = "no",
@@ -365,6 +379,7 @@ public sealed class PlayerView : Grid
         _mpv.Observar("demuxer-cache-time", LibMpv.Format.Double);
         _mpv.Observar("paused-for-cache", LibMpv.Format.Flag);
         _mpv.Observar("media-title", LibMpv.Format.String);
+        _mpv.Observar("chapter-list", LibMpv.Format.String);
         _mpv.IniciarEventos();
     }
 
@@ -398,6 +413,7 @@ public sealed class PlayerView : Grid
         _atual = m;
         _pos = 0; _dur = Miniaturas.Duracao(m) ?? 0; _fim = false; _abrindo = true;
         _encerrado = false; _legendaDoUsuario = false;
+        _inicioDaSessao = DateTime.UtcNow;
         _ajuste.IsVisible = false;
         // da página do Jellyfin: as faixas escolhidas e o "Continuar"/"Do início" — sem perguntar de novo
         _pedido = EscolhaDeFaixas.Consumir(m.Endereco);
@@ -426,7 +442,12 @@ public sealed class PlayerView : Grid
         _mpv.SetString("sid", "no");
         Carregar(m);
         if (m.DaRede && !m.AoVivo) BuscarLegendasAoLado(m);
+        _capitulos = []; _segmentosDoServidor = []; _segmentos = []; _barra.Marcas = [];
+        // TV ao vivo não tem velocidade nem para onde pular
+        _botaoVelocidade.IsVisible = !m.AoVivo;
+        VigiarCanal(m);
         if (!m.AoVivo) CarregarSegmentos(m); else MostrarPulo(null);
+        CompletarFila(m);
         Diario.Escrever($"abrir {m.Origem} {(m.DaRede ? m.Titulo : Path.GetFileName(m.Endereco))}" + (inicio > 0 ? $" em {Tempo(inicio)}" : ""));
         if (perguntar) PerguntarRetomada(inicio);
         _salvarTimer.Start();
@@ -475,6 +496,12 @@ public sealed class PlayerView : Grid
             case MpvEvento.Pronto when _cortinaAbre && _cortina.IsVisible:
                 DispatcherTimer.RunOnce(() => { if (_cortinaAbre) _cortina.IsVisible = false; }, TimeSpan.FromMilliseconds(60));
                 break;
+            // canal de IPTV que não abriu ou caiu: confere o endereço do provedor e abre de novo
+            case MpvEvento.Fim f when f.Motivo == LibMpv.EndFileReason.Error && ReabrirCanal():
+                break;
+            // a leitura caiu no meio do filme (servidor que fechou a conexão, Wi-Fi que piscou): reabre no ponto
+            case MpvEvento.Fim f when f.Motivo == LibMpv.EndFileReason.Error && !_abrindo && ReabrirSeALeituraCaiu():
+                break;
             case MpvEvento.Fim f when f.Motivo == LibMpv.EndFileReason.Error:
                 _abrindo = false;
                 Carregando(null);
@@ -510,6 +537,12 @@ public sealed class PlayerView : Grid
             case "duration" when v is double d:
                 _dur = d;
                 _total.Text = Tempo(d);
+                AplicarCapitulos();
+                break;
+            case "chapter-list" when v is string cj:
+                var doArquivo = LerCapitulos(cj);
+                // a versão convertida não traz capítulos: os do servidor, se vieram, ficam
+                if (doArquivo.Count > 0 || _atual?.Origem != Origem.Servidor) { _capitulos = doArquivo; AplicarCapitulos(); }
                 break;
             case "pause" when v is bool b:
                 _pausado = b;
@@ -519,7 +552,9 @@ public sealed class PlayerView : Grid
                 if (b) MostrarControles(true); else Mexeu();
                 break;
             case "eof-reached" when v is bool b:
-                if (b && !_fim) { _fim = true; ChegouAoFim(); }
+                // "fim" longe do fim, num vídeo pela rede, é a leitura que caiu: reabre no mesmo ponto
+                // canal de TV não acaba: "fim" é o provedor que fechou a conexão
+                if (b && !_fim && !ReabrirCanal() && !ReabrirSeALeituraCaiu()) { _fim = true; ChegouAoFim(); }
                 else if (!b) _fim = false;
                 break;
             case "volume" when v is double vol:
@@ -576,6 +611,7 @@ public sealed class PlayerView : Grid
 
     public void Saltar(double s)
     {
+        if (_atual?.AoVivo == true) return;
         _mpv.Command("seek", s.ToString(CultureInfo.InvariantCulture), "relative+exact");
         Hud((s > 0 ? "+" : "−") + F("{0} s", Math.Abs(s)), 700);
     }
@@ -601,7 +637,7 @@ public sealed class PlayerView : Grid
     public void Pular(int direcao)
     {
         if (_fila.Count == 0) return;
-        if (direcao < 0 && _pos > 5) { _mpv.Command("seek", "0", "absolute"); return; }
+        if (direcao < 0 && _pos > 5 && _atual?.AoVivo != true) { _mpv.Command("seek", "0", "absolute"); return; }
         int novo = Prefs.Atual.Aleatorio && _fila.Count > 1 ? _sorte.Next(_fila.Count) : _indice + direcao;
         if (novo < 0 || novo >= _fila.Count) { Hud(direcao > 0 ? S("Este é o último") : S("Este é o primeiro"), 1200); return; }
         Encerrar();
@@ -657,6 +693,7 @@ public sealed class PlayerView : Grid
 
     public void Fechar()
     {
+        _vigiaDoCanal?.Dispose(); _vigiaDoCanal = null;
         Encerrar();
         _salvarTimer.Stop();
         _dormir?.Dispose(); _dormir = null; _dormirAte = null;
@@ -681,6 +718,7 @@ public sealed class PlayerView : Grid
         if (_atual == null || _encerrado) return;
         _encerrado = true;
         bool visto = !_abrindo && !_atual.AoVivo && (acabou || Historico.Visto(_pos, _dur));
+        Avaliacao.Registrar((DateTime.UtcNow - _inicioDaSessao).TotalSeconds, visto);
         if (visto)
         {
             Prefs.Atual.Posicoes.Remove(_atual.Endereco);
@@ -735,6 +773,9 @@ public sealed class PlayerView : Grid
             case Key.Back: Velocidade(1); break;
             case Key.S when !ctrl: Capturar(); break;
             case Key.N or Key.MediaNextTrack: Pular(1); break;
+            // o canal + e − do controle remoto (e do teclado) na TV ao vivo
+            case Key.PageUp when _atual?.AoVivo == true: Pular(1); break;
+            case Key.PageDown when _atual?.AoVivo == true: Pular(-1); break;
             case Key.P or Key.MediaPreviousTrack: Pular(-1); break;
             case Key.A: CicloTrilha("audio"); break;
             case Key.V: CicloTrilha("sub"); break;
@@ -790,7 +831,8 @@ public sealed class PlayerView : Grid
         _segurar?.Dispose();
         _segurar = DispatcherTimer.RunOnce(() =>
         {
-            if (!_pressionado || _gesto != Gesto.Nada || _pausado) return;
+            // TV ao vivo não acelera: não há o que adiantar
+            if (!_pressionado || _gesto != Gesto.Nada || _pausado || _atual?.AoVivo == true) return;
             _acelerando = true;
             _velocidadeAntes = _mpv.GetDouble("speed") ?? 1;
             _mpv.SetDouble("speed", Prefs.Atual.VelocidadeSegurar);
@@ -928,8 +970,11 @@ public sealed class PlayerView : Grid
     {
         double vel = _mpv.GetDouble("speed") ?? 1;
         string dormir = _dormirNoFim ? S("fim do vídeo") : _dormirAte is { } ate ? F("{0} min", Math.Max(1, (int)Math.Ceiling((ate - DateTime.Now).TotalMinutes))) : S("desligado");
-        AbrirPainel(S("Opções"),
-            Item(S("Velocidade"), Icones.Velocidade, MostrarVelocidade, lateral: vel.ToString("0.##", Textos.Cultura) + "×"),
+        bool aoVivo = _atual?.AoVivo == true;
+        AbrirPainel(S("Opções"), [
+            // na TV ao vivo, a lista de canais no lugar da velocidade
+            aoVivo ? Item(S("Canais"), Icones.AoVivo, MostrarCanais, lateral: _fila.Count > 1 ? (_indice + 1).ToString(Textos.Cultura) + "/" + _fila.Count.ToString(Textos.Cultura) : null)
+                : Item(S("Velocidade"), Icones.Velocidade, MostrarVelocidade, lateral: vel.ToString("0.##", Textos.Cultura) + "×"),
             Item(S("Faixa de áudio"), Icones.Audio, () => MostrarTrilhas("audio")),
             Item(S("Legendas"), Icones.Legenda, () => MostrarTrilhas("sub")),
             Item(S("Atraso da legenda"), Icones.Timer, MostrarAtrasoDaLegenda, lateral: (_mpv.GetDouble("sub-delay") ?? 0) is var sd && sd != 0 ? $"{sd:+0.0;-0.0} s" : null),
@@ -952,7 +997,85 @@ public sealed class PlayerView : Grid
                 Hud(Prefs.Atual.RolagemExata ? S("Rolagem quadro a quadro ligada") : S("Rolagem rápida (por quadro-chave)"), 1400);
             }, marcado: Prefs.Atual.RolagemExata),
             Item(S("Atalhos do teclado"), Icones.Teclado, MostrarAtalhos),
-            Item(S("Informações do vídeo"), Icones.Info, MostrarInfo));
+            Item(S("Informações do vídeo"), Icones.Info, MostrarInfo)]);
+    }
+
+    /// <summary>
+    /// A lista de canais por cima do vídeo: o da vez marcado, o programa de agora ao lado do nome.
+    /// Escolher troca de canal sem sair do player. Listas enormes mostram os canais em volta do atual.
+    /// </summary>
+    private void MostrarCanais()
+    {
+        if (_fila.Count == 0) return;
+        long agora = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        int de = Math.Max(0, _indice - 100), ate = Math.Min(_fila.Count, de + 200);
+        var itens = new List<Control>();
+        for (int i = de; i < ate; i++)
+        {
+            int k = i;
+            var m = _fila[i];
+            string? programa = Iptv.Partes(m.Endereco) is { } p && Iptv.Lista(p.conta)?.CanalPorId.GetValueOrDefault(p.item) is { } canal
+                ? Iptv.Agora(p.conta, canal, agora)?.Titulo : null;
+            var b = Item(programa != null ? $"{m.Titulo} — {programa}" : m.Titulo, null, () => { if (k != _indice) { Encerrar(); _indice = k; Abrir(_fila[k]); } }, marcado: k == _indice);
+            itens.Add(b);
+            if (k == _indice) b.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() => b.BringIntoView(), DispatcherPriority.Background);
+        }
+        AbrirPainel(S("Canais"), [.. itens]);
+    }
+
+    /// <summary>O canal de IPTV tem <see cref="PrazoDoCanalMs"/> para começar; provedor que ainda conta a conexão do anterior segura o seguinte.</summary>
+    private void VigiarCanal(Midia m)
+    {
+        _vigiaDoCanal?.Dispose();
+        _vigiaDoCanal = null;
+        if (m.Origem != Origem.Iptv || !m.AoVivo) return;
+        _vigiaDoCanal = DispatcherTimer.RunOnce(() =>
+        {
+            if (_atual != m || _pos > 0) return;
+            Diario.Escrever($"iptv: o canal não começou em {PrazoDoCanalMs / 1000} s");
+            ReabrirCanal();
+        }, TimeSpan.FromMilliseconds(PrazoDoCanalMs));
+    }
+
+    /// <summary>
+    /// Canal de TV que não abriu ou parou: confere o endereço do provedor (trocando para um reserva,
+    /// se o principal não responde) e abre de novo. Até três vezes em dois minutos; depois, o aviso.
+    /// </summary>
+    private bool ReabrirCanal()
+    {
+        if (_atual is not { Origem: Origem.Iptv, AoVivo: true } m) return false;
+        long agora = Environment.TickCount64;
+        bool mesma = _tentativasDoCanal is { } t && t.endereco == m.Endereco && agora - t.desde < 120_000;
+        int vezes = mesma ? _tentativasDoCanal!.Value.vezes + 1 : 1;
+        _vigiaDoCanal?.Dispose();
+        if (vezes > 3)
+        {
+            _tentativasDoCanal = null;
+            _abrindo = false;
+            Carregando(null);
+            Hud(S("O canal parou de transmitir. Tente de novo ou escolha outro."), 6000);
+            return true;
+        }
+        _tentativasDoCanal = (m.Endereco, mesma ? _tentativasDoCanal!.Value.desde : agora, vezes);
+        Diario.Escrever($"iptv: reabrindo o canal (tentativa {vezes} de 3)");
+        Carregando(S("Reconectando…"));
+        var contaId = Iptv.Partes(m.Endereco)?.conta.Id;
+        _ = Task.Run(async () =>
+        {
+            // um respiro antes: o provedor ainda conta a conexão que caiu, e tentar no mesmo segundo só bate de novo no limite dele
+            await Task.Delay(vezes == 1 ? 500 : 2000);
+            if (contaId != null) await Iptv.GarantirServidor(contaId);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_atual != m) return;
+                _pos = 0; _fim = false; _abrindo = true;
+                _mpv.SetString("start", "none");
+                _mpv.SetFlag("pause", false);
+                Carregar(m);
+                VigiarCanal(m);
+            });
+        });
+        return true;
     }
 
     private void MostrarVelocidade()
@@ -1042,7 +1165,7 @@ public sealed class PlayerView : Grid
         {
             var c = CultureInfo.GetCultures(CultureTypes.NeutralCultures)
                 .FirstOrDefault(x => x.ThreeLetterISOLanguageName == codigo || x.TwoLetterISOLanguageName == codigo || x.Name == codigo);
-            if (codigo is "pob") return Textos.Idioma == "en" ? "Portuguese (Brazil)" : Textos.Idioma == "es" ? "Portugués (Brasil)" : "Português (Brasil)";
+            if (codigo is "pob") return Textos.Idioma switch { "en" => "Portuguese (Brazil)", "es" => "Portugués (Brasil)", "ja" => "ポルトガル語(ブラジル)", _ => "Português (Brasil)" };
             if (c != null) { var n = c.NativeName; return char.ToUpper(n[0]) + n[1..]; }
         }
         catch { }
@@ -1183,16 +1306,104 @@ public sealed class PlayerView : Grid
 
     private void CarregarSegmentos(Midia m)
     {
-        _segmentos = [];
         MostrarPulo(null);
         if (m.Origem != Origem.Servidor || Contas.Partes(m.Endereco) is not { } p) return;
         _ = Task.Run(async () =>
         {
-            var lidos = await new ServidorDeMidia(p.conta).Segmentos(p.resto);
+            var s = new ServidorDeMidia(p.conta);
+            var marcacoes = s.Segmentos(p.resto);
+            var capitulos = s.Capitulos(p.resto);
+            var lidos = await marcacoes;
+            var (caps, _) = await capitulos;
             Dispatcher.UIThread.Post(() =>
             {
                 if (_atual != m) return;
-                _segmentos = lidos.Where(x => x.Tipo is "Intro" or "Outro" or "Recap" or "Preview").ToList();
+                _segmentosDoServidor = lidos.Where(x => x.Tipo is "Intro" or "Outro" or "Recap" or "Preview").ToList();
+                // o arquivo original já deu os capítulos pelo mpv; na versão convertida, só o servidor os tem
+                if (_capitulos.Count == 0) _capitulos = caps;
+                AplicarCapitulos();
+            });
+        });
+    }
+
+    /// <summary>O chapter-list do mpv: [{"title": "Opening", "time": 0.0}, …].</summary>
+    private static List<ServidorDeMidia.Capitulo> LerCapitulos(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+            return doc.RootElement.EnumerateArray()
+                .Select(c => new ServidorDeMidia.Capitulo(
+                    c.TryGetProperty("time", out var t) && t.TryGetDouble(out var x) ? x : 0,
+                    c.TryGetProperty("title", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : ""))
+                .OrderBy(c => c.Inicio).ToList();
+        }
+        catch { return []; }
+    }
+
+    /// <summary>
+    /// Os risquinhos da barra (onde começa cada capítulo; o primeiro, no zero, não) e o "Pular": as
+    /// marcações do servidor mandam; sem elas, os nomes dos capítulos (Opening, Credits, Preview…).
+    /// </summary>
+    private void AplicarCapitulos()
+    {
+        if (_atual == null || _atual.AoVivo) return;
+        _barra.Marcas = _dur > 0 ? _capitulos.Select(c => c.Inicio / _dur).Where(f => f > 0.005 && f < 0.995).ToList() : [];
+        var antes = _segmentos;
+        _segmentos = _segmentosDoServidor.Count > 0 ? _segmentosDoServidor : ServidorDeMidia.SegmentosDosCapitulos(_capitulos, _dur);
+        if (_segmentos.Count > 0 && !_segmentos.SequenceEqual(antes))
+            Diario.Escrever("pulos: " + string.Join(", ", _segmentos.Select(x => $"{x.Tipo} {Tempo(x.Inicio)}–{Tempo(x.Fim)}")));
+        if (_segmentoNaTela != null && !_segmentos.Contains(_segmentoNaTela)) MostrarPulo(null);
+    }
+
+    /// <summary>
+    /// "Fim" longe do fim, ou erro depois de já ter tocado, num vídeo pela rede: foi a leitura que
+    /// caiu (o servidor fechou a conexão, o Wi-Fi piscou), e o mpv chama isso de fim de arquivo.
+    /// Tratar como fim marcava o episódio como visto e pulava para o próximo; aqui ele reabre no
+    /// mesmo ponto, até duas vezes seguidas.
+    /// </summary>
+    private bool ReabrirSeALeituraCaiu()
+    {
+        if (_atual is not { DaRede: true, AoVivo: false } m) return false;
+        double dur = _dur, instante = _pos;
+        if (dur <= 60 || instante <= 1 || instante >= dur - 30) return false;
+        long agora = Environment.TickCount64;
+        int vezes = _reaberturas is { } r && r.endereco == m.Endereco && agora - r.quando < 120_000 ? r.vezes + 1 : 1;
+        if (vezes > 2) return false;
+        _reaberturas = (m.Endereco, agora, vezes);
+        Diario.Escrever($"o vídeo parou em {Tempo(instante)} de {Tempo(dur)}: a leitura caiu; reabrindo no mesmo ponto");
+        SalvarPosicao();
+        _abrindo = true;
+        Carregando(S("Reconectando…"));
+        _mpv.SetString("start", instante.ToString("0.###", CultureInfo.InvariantCulture));
+        _mpv.SetFlag("pause", false);
+        Carregar(m);
+        return true;
+    }
+
+    /// <summary>
+    /// Episódio do servidor no fim da fila: pergunta ao servidor qual vem depois e o põe na fila. A
+    /// fila que chega ao player é só a temporada — ou só o episódio, aberto pelo "Continuar" —, e sem
+    /// isto o "próximo" não ia a lugar nenhum e o fim do episódio parava o player. Numa biblioteca de
+    /// pastas, o seguinte é o vizinho na mesma pasta.
+    /// </summary>
+    private void CompletarFila(Midia m)
+    {
+        if (m.Origem != Origem.Servidor || m.AoVivo || Prefs.Atual.Aleatorio || _indice != _fila.Count - 1 || Contas.Partes(m.Endereco) is not { } p) return;
+        _ = Task.Run(async () =>
+        {
+            var s = new ServidorDeMidia(p.conta);
+            ServidorDeMidia.Item? seguinte;
+            try { seguinte = await s.EpisodioSeguinte(p.resto); }
+            catch (Exception e) { Diario.Escrever($"próximo do servidor: não deu para perguntar ({e.Message})"); return; }
+            if (seguinte == null) return;
+            var novo = s.ParaTocar(seguinte);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_atual != m || _indice != _fila.Count - 1 || _fila.Any(x => x.Endereco == novo.Endereco)) return;
+                _fila = [.. _fila, novo];
+                Diario.Escrever($"próximo do servidor: {novo.Titulo}");
             });
         });
     }

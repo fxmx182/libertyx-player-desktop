@@ -68,7 +68,11 @@ public sealed class MainWindow : Window
         // o player fica sempre na árvore, por baixo da casca: o OpenGL dele abre já na partida, e o mpv
         // encontra o contexto de vídeo pronto quando o primeiro arquivo carrega
         _player = new PlayerView(_mpv) { Janela = () => this, Exigir = Exigir };
-        _player.Fechou += () => { SairDaMini(); SairDaTelaCheia(); _casca.IsVisible = true; Title = "LibertyX Player"; Atualizar(); };
+        _player.Fechou += () =>
+        {
+            SairDaMini(); SairDaTelaCheia(); _casca.IsVisible = true; Title = "LibertyX Player"; Atualizar();
+            Core.Avaliacao.TalvezPedir(AjustesView.Versao().Split(" · ")[0]);
+        };
         _player.AlternarTelaCheia += AlternarTelaCheia;
         _player.AlternarMiniJanela += AlternarMini;
         _player.TituloMudou += t => Title = $"{t} — LibertyX Player";
@@ -146,7 +150,7 @@ public sealed class MainWindow : Window
             else if (a == "procurar") Aba(a, S("Procurar"), Ui.Icone(Icones.Buscar, 18));
             else if (a.StartsWith("smb:") && Rede.Servidores.Achar(a[4..]) is { } srv) Aba(a, srv.Nome, Logo("smb"));
             else if (a.StartsWith("conta:") && Rede.Contas.Achar(a[6..]) is { } c)
-                Aba(a, c.Nome, c.Tipo == Rede.TipoDeConta.Jellyfin ? Logo("jellyfin") : Ui.Icone(c.Tipo == Rede.TipoDeConta.WebDav ? Icones.Nuvem : Icones.Servidor, 18));
+                Aba(a, c.Nome, IconeDaConta(c, 18));
         }
         Aba("ajustes", S("Ajustes"), Ui.Icone(Icones.Ajustes, 18));
         foreach (var (id, b) in _abas) b.Classes.Set("ativo", id == _aba);
@@ -168,6 +172,15 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>O símbolo do próprio servidor (Jellyfin, SMB), com as cores dele.</summary>
+    /// <summary>O ícone de cada tipo de conta: o logotipo do Jellyfin, a TV de antena do IPTV, a nuvem do WebDAV.</summary>
+    public static Control IconeDaConta(Rede.Conta c, double tam, IBrush? cor = null) => c.Tipo switch
+    {
+        Rede.TipoDeConta.Jellyfin => Logo("jellyfin", tam),
+        Rede.TipoDeConta.Iptv => Logo("iptv", tam),
+        Rede.TipoDeConta.WebDav => Ui.Icone(Icones.Nuvem, tam, cor),
+        _ => Ui.Icone(Icones.Servidor, tam, cor),
+    };
+
     public static Control Logo(string nome, double tam = 18) => new Image
     {
         Source = new Bitmap(AssetLoader.Open(new Uri($"avares://LibertyXPlayer/Assets/{nome}.png"))), Width = tam, Height = tam,

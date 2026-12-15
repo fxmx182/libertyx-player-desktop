@@ -87,6 +87,13 @@ public sealed class Prefs
     public double MiniAltura { get; set; } = 270;
     public string? IdDoAparelho { get; set; }           // como o Jellyfin/Emby lista este computador
     public int TamanhoDaLegenda { get; set; } = 100;    // % (sub-scale do mpv)
+    public Dictionary<string, List<string>> FavoritosIptv { get; set; } = [];  // canais favoritos por conta IPTV
+    public Dictionary<string, string> ServidorIptv { get; set; } = [];         // o endereço do Xtream que respondeu por último
+    public Dictionary<string, string> GrupoIptv { get; set; } = [];            // o grupo de canais aberto por último
+    public bool GuiaEmGrade { get; set; }
+    public int AvaliacaoSessoes { get; set; }       // vídeos vistos por 10 min ou até o fim (ver Avaliacao)
+    public long? AvaliacaoPrimeira { get; set; }    // a primeira dessas sessões (unix)
+    public string? AvaliacaoVersao { get; set; }    // a versão em que a nota já foi pedida                                       // TV ao vivo como guia em grade
     /// <summary>As abas escolhidas entre Início e Ajustes (Ajustes › Barra de abas). Null: Arquivos e Procurar.</summary>
     public List<string>? Abas { get; set; }
     /// <summary>A qualidade de cada conta Jellyfin/Emby, em kbit/s (ver <see cref="Rede.Qualidade"/>); sem a conta, o original.</summary>

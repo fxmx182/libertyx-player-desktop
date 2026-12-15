@@ -61,6 +61,7 @@ public static class Historico
         Origem.Arquivo => File.Exists(i.Endereco),
         Origem.Smb => ConexaoSmb.Partes(i.Endereco) is { } p && Servidores.Achar(p.id) != null,
         Origem.WebDav or Origem.Servidor => Contas.Partes(i.Endereco) != null,
+        Origem.Iptv => Iptv.Partes(i.Endereco) != null,
         _ => true,
     };
 

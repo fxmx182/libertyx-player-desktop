@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +21,7 @@ public sealed class ServidorDeMidia(Conta conta)
     public sealed record Item(
         string Id, string Nome, string Tipo, bool EhPasta, string? Colecao, double? Duracao, int? Ano, int? Numero,
         DateTime Criado, string? Serie, string? SerieId, string? TemporadaId, int? Temporada,
-        double? Posicao, bool Visto, int? NaoVistos, DateTime? UltimaVez, bool Favorito = false)
+        double? Posicao, bool Visto, int? NaoVistos, DateTime? UltimaVez, bool Favorito = false, string? Pai = null)
     {
         /// <summary>Episódio com o número na frente, filme com o ano: é como se acha o que se procura numa lista longa.</summary>
         public string Titulo => Tipo == "Episode" && Numero != null ? $"{Numero}. {Nome}" : Tipo == "Movie" && Ano != null ? $"{Nome} ({Ano})" : Nome;
@@ -99,6 +100,38 @@ public sealed class ServidorDeMidia(Conta conta)
     }
 
     /// <summary>
+    /// O vídeo seguinte na ordem da série — passa para a temporada seguinte e não depende do que já
+    /// foi visto. É o "próximo" do player quando a fila acaba (ela traz só a temporada, ou só o
+    /// episódio aberto pelo Continuar). Numa biblioteca de pastas, o vizinho na mesma pasta. Null
+    /// para filme ou no último.
+    /// </summary>
+    public async Task<Item?> EpisodioSeguinte(string itemId)
+    {
+        Item? atual;
+        using (var doc = await Pedir($"/Users/{UsuarioId}/Items/{itemId}")) atual = Ler(doc.RootElement).FirstOrDefault();
+        if (atual == null) return null;
+        if (atual.SerieId is not { } serie) return await SeguinteNaPasta(atual);
+        // a lista começa no próprio episódio: dois itens bastam
+        var eps = (await Lista($"/Shows/{serie}/Episodes", [("UserId", UsuarioId), ("StartItemId", itemId), ("Limit", "2"), ("Fields", "DateCreated"), ("EnableUserData", "true")]))
+            .Where(i => i.EhVideo).ToList();
+        int k = eps.FindIndex(i => i.Id == itemId);
+        return k >= 0 && k + 1 < eps.Count ? eps[k + 1] : null;
+    }
+
+    /// <summary>
+    /// Biblioteca de pastas ("Vídeos caseiros", "Mista"): o servidor não monta série, e o vídeo vem
+    /// como Video, sem SeriesId. O seguinte é o vizinho na mesma pasta, na ordem das pastas do app.
+    /// </summary>
+    private async Task<Item?> SeguinteNaPasta(Item atual)
+    {
+        if (atual.Pai is not { } pai || !atual.EhVideo) return null;
+        var videos = (await Lista($"/Users/{UsuarioId}/Items", [("ParentId", pai), ("Fields", "DateCreated"), ("SortBy", "ParentIndexNumber,IndexNumber,SortName")]))
+            .Where(i => i.EhVideo).ToList();
+        int k = videos.FindIndex(i => i.Id == atual.Id);
+        return k >= 0 && k + 1 < videos.Count ? videos[k + 1] : null;
+    }
+
+    /// <summary>
     /// As legendas "externas" do vídeo: os .srt que o servidor achou ao lado do arquivo. As de dentro
     /// do arquivo o mpv já lê; estas ele não vê, porque recebe só o vídeo. Cada uma como (nome do
     /// arquivo, texto); o nome leva "forced" quando a faixa é forçada, que é como a regra da legenda a
@@ -147,6 +180,16 @@ public sealed class ServidorDeMidia(Conta conta)
     }
 
     /// <summary>O arquivo original, sem conversão (static=true).</summary>
+    /// <summary>
+    /// Bytes ao acaso que o próprio servidor manda para medir a banda — o mesmo pedido que os apps
+    /// oficiais fazem para escolher a qualidade. O Jellyfin aceita até 100 MB por pedido.
+    /// </summary>
+    public string UrlDoTesteDeBanda(int bytes) => Url("/Playback/BitrateTest", [("Size", bytes.ToString()), .. ChaveNaConsulta]);
+
+    /// <summary>Um vídeo qualquer da biblioteca, para ler o arquivo original quando o servidor não tem o teste de banda.</summary>
+    public async Task<Item?> VideoParaTeste() =>
+        (await Lista($"/Users/{UsuarioId}/Items", [("Recursive", "true"), ("IncludeItemTypes", "Movie,Episode"), ("SortBy", "Random"), ("Limit", "1")])).FirstOrDefault();
+
     public string UrlDoVideo(string id) => Url($"/Videos/{id}/stream", [("static", "true"), .. FonteNaConsulta(id), .. ChaveNaConsulta]);
 
     /// <summary>
@@ -319,6 +362,63 @@ public sealed class ServidorDeMidia(Conta conta)
         catch { return []; }
     }
 
+    /// <summary>Um capítulo do arquivo: onde começa e o nome que ele traz.</summary>
+    public sealed record Capitulo(double Inicio, string Nome);
+
+    /// <summary>
+    /// Os capítulos que o servidor leu do arquivo, e a duração que fecha o último. O mpv já os vê no
+    /// arquivo original; na versão convertida (HLS) eles somem, e é daqui que vêm.
+    /// </summary>
+    public async Task<(List<Capitulo> capitulos, double duracao)> Capitulos(string id)
+    {
+        try
+        {
+            using var doc = await Pedir($"/Users/{UsuarioId}/Items/{id}", [("Fields", "Chapters")]);
+            var o = doc.RootElement;
+            static long T(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.TryGetInt64(out var x) ? x : 0;
+            var lista = o.TryGetProperty("Chapters", out var c) && c.ValueKind == JsonValueKind.Array
+                ? c.EnumerateArray().Select(x => new Capitulo(T(x, "StartPositionTicks") / Ticks, Str(x, "Name") ?? "")).OrderBy(x => x.Inicio).ToList()
+                : [];
+            return (lista, T(o, "RunTimeTicks") / Ticks);
+        }
+        catch { return ([], 0); }
+    }
+
+    private static readonly (string tipo, Regex nome)[] TiposDeCapitulo =
+    [
+        ("Intro", new(@"(?i)\b(op|opening|intro|introduction|abertura|apertura|theme song|title sequence)\b")),
+        ("Outro", new(@"(?i)\b(ed|ending|credits?|end credits|cr[ée]ditos|outro|encerramento)\b")),
+        ("Preview", new(@"(?i)\b(preview|next episode|next time|pr[ée]via|trailer)\b")),
+        ("Recap", new(@"(?i)\b(recap|previously|resumo|anteriormente)\b")),
+    ];
+    private static readonly Regex FimDaPrevia = new(@"(?i)\bpreview end\b");
+
+    /// <summary>
+    /// Os trechos que dá para pular, pelo nome dos capítulos: "Opening", "OP", "Credits", "Ending",
+    /// "Preview"… É o que o servidor faria com um plugin de marcações; sem ele, o nome que o próprio
+    /// arquivo dá ao capítulo já diz o que é. Capítulo genérico ("Chapter 3") não vira nada. Vale
+    /// para qualquer vídeo, do disco ou da rede: os capítulos vêm do mpv.
+    /// </summary>
+    public static List<Segmento> SegmentosDosCapitulos(List<Capitulo> capitulos, double duracao)
+    {
+        var saida = new List<Segmento>();
+        if (duracao <= 0) return saida;
+        for (int i = 0; i < capitulos.Count; i++)
+        {
+            var c = capitulos[i];
+            // "Preview End" é onde a prévia acaba, não uma prévia
+            if (FimDaPrevia.IsMatch(c.Nome)) continue;
+            var tipo = TiposDeCapitulo.FirstOrDefault(t => t.nome.IsMatch(c.Nome)).tipo;
+            if (tipo == null) continue;
+            double fim = i + 1 < capitulos.Count ? capitulos[i + 1].Inicio : duracao;
+            double tamanho = fim - c.Inicio;
+            // um "capítulo" de metade do vídeo não é abertura nem crédito
+            if (tamanho < 5 || tamanho > Math.Max(240, duracao * 0.25)) continue;
+            saida.Add(new Segmento(tipo, c.Inicio, fim));
+        }
+        return saida;
+    }
+
     // ───────── conversão ─────────
 
     /// <summary>
@@ -480,7 +580,7 @@ public sealed class ServidorDeMidia(Conta conta)
                 dur > 0 ? dur / Ticks : null, Int(o, "ProductionYear") is > 0 and var ano ? ano : null, Int(o, "IndexNumber"),
                 Data(Str(o, "DateCreated")) ?? default, Str(o, "SeriesName"), Str(o, "SeriesId"), Str(o, "SeasonId"), Int(o, "ParentIndexNumber"),
                 pos > 0 ? pos / Ticks : null, temU && Bool(u, "Played"), temU && Int(u, "UnplayedItemCount") is > 0 and var nv ? nv : null,
-                temU ? Data(Str(u, "LastPlayedDate")) : null, temU && Bool(u, "IsFavorite")));
+                temU ? Data(Str(u, "LastPlayedDate")) : null, temU && Bool(u, "IsFavorite"), Str(o, "ParentId")));
         }
         LembrarOndeParou(lidos);
         return lidos;

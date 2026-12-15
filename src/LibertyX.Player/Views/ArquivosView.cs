@@ -113,7 +113,12 @@ public sealed partial class ArquivosView : DockPanel
         _busca?.Cancel();
         _pilha.Clear();
         _piso = comoAba ? 1 : 0;
-        _pilha.Add(c.Tipo == TipoDeConta.WebDav ? new NoWebDav(c, new WebDav(c).Raiz, c.Nome) : new InicioDoServidor(c));
+        _pilha.Add(c.Tipo switch
+        {
+            TipoDeConta.WebDav => new NoWebDav(c, new WebDav(c).Raiz, c.Nome),
+            TipoDeConta.Iptv => new InicioIptv(c),
+            _ => new InicioDoServidor(c),
+        });
         _rolagem.Offset = default;
         Montar();
     }
@@ -174,6 +179,14 @@ public sealed partial class ArquivosView : DockPanel
                 _titulo.Text = $"{c.Conta.Nome} › {S("TV ao vivo")}";
                 MostrarCanais(c);
                 break;
+            case InicioIptv iptv:
+                _titulo.Text = iptv.Conta.Nome;
+                MostrarIptv(iptv);
+                break;
+            case SerieIptv si:
+                _titulo.Text = $"{si.Conta.Nome} › {si.Serie.Nome}";
+                MostrarSerieIptv(si);
+                break;
         }
     }
 
@@ -197,9 +210,9 @@ public sealed partial class ArquivosView : DockPanel
         foreach (var s in Servidores.Lista) wrap.Children.Add(CartaoServidor(MainWindow.Logo("smb", 26), s.Nome, s.Host + (s.Compartilhamento is { Length: > 0 } c ? " / " + c : "") + " · SMB",
             () => AbrirServidor(s), () => Formulario(s, null), () => Servidores.Remover(s)));
         foreach (var c in Contas.Lista)
-            wrap.Children.Add(CartaoServidor(c.Tipo == TipoDeConta.Jellyfin ? MainWindow.Logo("jellyfin", 26) : Ui.Icone(c.Tipo == TipoDeConta.WebDav ? Icones.Nuvem : Icones.Servidor, 26, Ui.Pincel("Ouro")),
-                c.Nome, c.EnderecoCurto + " · " + c.NomeDoTipo, () => AbrirConta(c), () => FormularioConta(c.Tipo, c), () => Contas.Remover(c)));
-        wrap.Children.Add(Cartoes.Lugar(Icones.Adicionar, S("Adicionar servidor"), S("SMB, WebDAV, Jellyfin e Emby"), () => Adicionar(), Ui.Pincel("Apagado")));
+            wrap.Children.Add(CartaoServidor(MainWindow.IconeDaConta(c, 26, Ui.Pincel("Ouro")), c.Nome, c.EnderecoCurto + " · " + c.NomeDoTipo, () => AbrirConta(c),
+                () => { if (c.Tipo == TipoDeConta.Iptv) FormularioIptv(c); else FormularioConta(c.Tipo, c); }, () => Contas.Remover(c)));
+        wrap.Children.Add(Cartoes.Lugar(Icones.Adicionar, S("Adicionar servidor"), S("SMB, WebDAV, Jellyfin, Emby e IPTV"), () => Adicionar(), Ui.Pincel("Apagado")));
         _corpo.Children.Add(wrap);
 
         // na rede
@@ -277,6 +290,7 @@ public sealed partial class ArquivosView : DockPanel
     {
         if (!Pro.Ativo) { _mostrarPro(Pro.Recurso.Rede); return; }
         if (smb) { Formulario(null, null); return; }
+        if (tipo == TipoDeConta.Iptv) { FormularioIptv(null); return; }
         if (tipo is { } t) { FormularioConta(t, null); return; }
         Control Opcao(string icone, string nome, string sub, Action a)
         {
@@ -290,6 +304,7 @@ public sealed partial class ArquivosView : DockPanel
             Opcao(Icones.Nuvem, "WebDAV / Nextcloud", S("Nextcloud, ownCloud e outros"), () => FormularioConta(TipoDeConta.WebDav, null)),
             Opcao(Icones.Filme, "Jellyfin", S("O arquivo original, sem converter"), () => FormularioConta(TipoDeConta.Jellyfin, null)),
             Opcao(Icones.Tv, "Emby", S("O arquivo original, sem converter"), () => FormularioConta(TipoDeConta.Emby, null)),
+            Opcao(Icones.AoVivo, "IPTV", S("Xtream Codes ou lista M3U"), () => FormularioIptv(null)),
             Ui.Botao(S("Cancelar"), null, "vidro", Dialogo.Fechar)), 460);
     }
 
