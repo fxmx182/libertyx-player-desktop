@@ -47,6 +47,9 @@ public sealed partial class ArquivosView
     {
         if (i.EhVideo) Ir(new PaginaDoVideo(c, i));
         else if (i.Tipo == "Series") Ir(new PaginaDaSerie(c, i.Id, i.Nome));
+        // temporada solta (o "Adicionados" agrupa os episódios novos nela): a página da série já nessa
+        // temporada, com as outras nas abas — como pasta, ela escondia as demais temporadas
+        else if (i.Tipo == "Season" && i.SerieId is { } serie) Ir(new PaginaDaSerie(c, serie, i.Serie ?? i.Nome) { Escolhida = i.Id });
         else Ir(new NoServidor(c, i));
     }
 
