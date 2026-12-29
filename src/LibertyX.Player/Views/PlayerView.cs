@@ -362,6 +362,8 @@ public sealed class PlayerView : Grid
             ["title"] = "LibertyX Player", ["user-agent"] = "LibertyX Player", ["ytdl"] = "yes", ["msg-level"] = "all=warn",
             ["sub-font"] = "Manrope", ["sub-font-size"] = "44", ["sub-border-size"] = "2.5",
             ["sub-scale"] = (p.TamanhoDaLegenda / 100.0).ToString(CultureInfo.InvariantCulture),
+            // a legenda fica dentro do vídeo, não na faixa preta (ver LegendaNoQuadro)
+            ["sub-use-margins"] = "no",
         };
     }
 
@@ -902,6 +904,7 @@ public sealed class PlayerView : Grid
         {
             double z = Math.Clamp((_mpv.GetDouble("video-zoom") ?? 0) + (e.Delta.Y > 0 ? 0.1 : -0.1), -1, 2.6);
             _mpv.SetDouble("video-zoom", z);
+            LegendaNoQuadro();
             Hud(F("Zoom {0}%", Math.Round(Math.Pow(2, z) * 100)), 800);
         }
         else Volume(e.Delta.Y > 0 ? 5 : -5);
@@ -1094,12 +1097,23 @@ public sealed class PlayerView : Grid
         {
             _mpv.SetString("video-aspect-override", valor);
             _mpv.SetDouble("panscan", panscan);
+            LegendaNoQuadro();
             Hud(nome, 900);
         }, marcado: panscan > 0.5 ? preencher : !preencher && (atual == valor || (valor == "-1" && atual.StartsWith("-1"))));
         AbrirPainel(S("Proporção e zoom"),
             Op(S("Original"), "-1", 0), Op(S("Preencher a tela (corta as bordas)"), "-1", 1),
             Op("16:9", "16:9", 0), Op("4:3", "4:3", 0), Op("21:9", "2.33", 0), Op("1:1", "1", 0),
-            Item(S("Zoom e posição normais"), null, () => { _mpv.SetDouble("video-zoom", 0); _mpv.SetDouble("video-pan-x", 0); _mpv.SetDouble("video-pan-y", 0); Hud(S("Zoom 100%"), 800); }));
+            Item(S("Zoom e posição normais"), null, () => { _mpv.SetDouble("video-zoom", 0); _mpv.SetDouble("video-pan-x", 0); _mpv.SetDouble("video-pan-y", 0); LegendaNoQuadro(); Hud(S("Zoom 100%"), 800); }));
+    }
+
+    /// <summary>
+    /// A legenda fica dentro do vídeo. Quando ele passa da janela (preencher a tela ou zoom), a borda
+    /// de baixo do vídeo está cortada, e a legenda iria junto: aí ela se guia pela janela.
+    /// </summary>
+    private void LegendaNoQuadro()
+    {
+        bool cortado = (_mpv.GetDouble("panscan") ?? 0) > 0 || (_mpv.GetDouble("video-zoom") ?? 0) > 0.001;
+        _mpv.SetString("sub-use-margins", cortado ? "yes" : "no");
     }
 
     private void MostrarDormir()
